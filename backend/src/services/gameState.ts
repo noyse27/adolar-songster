@@ -8,6 +8,7 @@ import { loadReactionConfig, ReactionConfig } from './communication';
 export interface GamePlayerState {
   userId: string;
   username: string;
+  isGuest: boolean;
   timeline: number[];
   tokensRemaining: number;
   scorePoints: number;
@@ -77,6 +78,7 @@ export interface GameState {
   // Startzeit der Partie (game.started_at): Basis fuer das synchrone Intro
   // (Ladebildschirm) auf allen Geraeten, siehe frontend/src/game/GameIntro.tsx.
   gameStartedAt: string;
+  isParty: boolean;
   tableId: string;
   // Playlist-Tracking (Fehleranalyse): die nicht erratbare Playlist-ID
   // dieser Partie (siehe game_playlist, angelegt in tableStart.ts), gezeigt
@@ -119,7 +121,7 @@ export async function loadGameState(
   bonusWindowMs: number,
 ): Promise<GameState | null> {
   const gameResult = await pool.query(
-    `SELECT g.id, g.table_id, g.status, g.winner_user_id, g.started_at, t.match_ended_at, t.is_solo,
+    `SELECT g.id, g.table_id, g.status, g.winner_user_id, g.started_at, t.match_ended_at, t.party_token IS NOT NULL AS is_party, t.is_solo,
             t.display_connected_at IS NOT NULL AS display_anchor_present,
             gp.id AS playlist_id
      FROM game g
@@ -132,7 +134,7 @@ export async function loadGameState(
   const game = gameResult.rows[0];
 
   const seatsResult = await pool.query(
-    `SELECT u.id AS user_id, u.username, u.score_points, u.karma_points, u.games_played
+    `SELECT u.id AS user_id, u.username, u.guest_table_id IS NOT NULL AS is_guest, u.score_points, u.karma_points, u.games_played
      FROM table_seat s
      JOIN app_user u ON u.id = s.user_id
      WHERE s.table_id = $1 AND s.seat_type = 'player' AND s.left_at IS NULL
@@ -142,7 +144,7 @@ export async function loadGameState(
 
   const globalRankResult = await pool.query(
     `WITH ranked AS (
-       SELECT id, RANK() OVER (ORDER BY ${RANK_SCORE_SQL} DESC) AS global_rank FROM app_user
+       SELECT id, RANK() OVER (ORDER BY ${RANK_SCORE_SQL} DESC) AS global_rank FROM app_user WHERE guest_table_id IS NULL
      )
      SELECT id, global_rank FROM ranked WHERE id = ANY($1::uuid[])`,
     [seatsResult.rows.map((row) => row.user_id)],
@@ -163,6 +165,7 @@ export async function loadGameState(
     players.push({
       userId: seat.user_id,
       username: seat.username,
+      isGuest: seat.is_guest,
       timeline: timeline.map((t) => t.yearValue),
       tokensRemaining: Math.max(0, TOKENS_PER_PLAYER - usedResult.rows[0].used),
       scorePoints: seat.score_points,
@@ -273,7 +276,7 @@ export async function loadGameState(
   // - once a round is actually active, round_ready is empty (cleared on
   // start, see roundReady.ts) so this would just show nobody ready.
   let roundReadyPhase: RoundReadyPhase | null = null;
-  if (!currentRound || currentRound.status === 'resolved') {
+  if (!game.is_party && (!currentRound || currentRound.status === 'resolved')) {
     const readyGameResult = await pool.query(`SELECT round_ready_started_at FROM game WHERE id = $1`, [gameId]);
     const readyResult = await pool.query(`SELECT user_id FROM round_ready WHERE game_id = $1 AND ready = TRUE`, [
       gameId,
@@ -293,6 +296,7 @@ export async function loadGameState(
   return {
     gameId: game.id,
     gameStartedAt: game.started_at,
+    isParty: game.is_party,
     tableId: game.table_id,
     playlistId: game.playlist_id,
     status: game.status,

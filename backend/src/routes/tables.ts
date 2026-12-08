@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { pool } from '../db/pool';
-import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
+import { AuthenticatedRequest, requireAuth, requirePlayer } from '../middleware/auth';
 import { evaluateOwnerHandover } from '../services/tableHandover';
 import { computeYearRange, generateStartBlocks } from '../services/timeline';
 import { applyEarlyLeavePenalty } from '../services/matchOutcome';
@@ -252,7 +252,7 @@ tablesRouter.get('/tables/:tableId/preview', requireAuth, async (req, res) => {
 // join code, seat list and game id just by knowing/guessing the tableId.
 // Not-a-member and doesn't-exist both 404 identically, so a stranger can't
 // use this to confirm a given tableId is real.
-tablesRouter.get('/tables/:tableId', requireAuth, async (req: AuthenticatedRequest, res) => {
+tablesRouter.get('/tables/:tableId', requirePlayer, async (req: AuthenticatedRequest, res) => {
   const { tableId } = req.params as Record<string, string>;
   const requesterId = req.userId as string;
 
@@ -291,7 +291,7 @@ tablesRouter.post('/tables/:tableId/join', requireAuth, async (req: Authenticate
 
     const tableResult = await client.query(
       `SELECT id, owner_user_id, visibility, join_code, allow_spectators, max_players,
-              max_spectators, state, min_karma_points, min_score_points, min_games_played
+              max_spectators, state, party_token, min_karma_points, min_score_points, min_games_played
        FROM game_table WHERE id = $1 FOR UPDATE`,
       [tableId],
     );
@@ -302,7 +302,7 @@ tablesRouter.post('/tables/:tableId/join', requireAuth, async (req: Authenticate
     }
     const table = tableResult.rows[0];
 
-    if (table.state === 'closed' || table.state === 'finished') {
+    if (table.party_token || table.state === 'closed' || table.state === 'finished') {
       await client.query('ROLLBACK');
       res.status(409).json({ error: 'TABLE_NOT_JOINABLE' });
       return;
@@ -414,7 +414,7 @@ tablesRouter.post('/tables/:tableId/join', requireAuth, async (req: Authenticate
   }
 });
 
-tablesRouter.post('/tables/:tableId/leave', requireAuth, async (req: AuthenticatedRequest, res) => {
+tablesRouter.post('/tables/:tableId/leave', requirePlayer, async (req: AuthenticatedRequest, res) => {
   const requesterId = req.userId as string;
   const { tableId } = req.params as Record<string, string>;
 
@@ -479,7 +479,7 @@ tablesRouter.post('/tables/:tableId/leave', requireAuth, async (req: Authenticat
 // just resets the clock. Anyone currently seated may call it, not just
 // the owner - whoever is watching this table is enough to prove it's
 // still in use.
-tablesRouter.post('/tables/:tableId/keep-alive', requireAuth, async (req: AuthenticatedRequest, res) => {
+tablesRouter.post('/tables/:tableId/keep-alive', requirePlayer, async (req: AuthenticatedRequest, res) => {
   const requesterId = req.userId as string;
   const { tableId } = req.params as Record<string, string>;
 
@@ -508,12 +508,12 @@ tablesRouter.post('/tables/:tableId/start', requireAuth, async (req: Authenticat
 
   await evaluateOwnerHandover(tableId);
 
-  const tableResult = await pool.query(`SELECT owner_user_id FROM game_table WHERE id = $1`, [tableId]);
+  const tableResult = await pool.query(`SELECT owner_user_id, party_token FROM game_table WHERE id = $1`, [tableId]);
   if (tableResult.rowCount === 0) {
     res.status(404).json({ error: 'table not found' });
     return;
   }
-  if (tableResult.rows[0].owner_user_id !== requesterId && requesterRole !== 'admin') {
+  if (tableResult.rows[0].party_token || (tableResult.rows[0].owner_user_id !== requesterId && requesterRole !== 'admin')) {
     res.status(403).json({ error: 'only the table admin can start the game' });
     return;
   }
@@ -560,7 +560,7 @@ tablesRouter.post('/tables/:tableId/ready', requireAuth, async (req: Authenticat
     return;
   }
 
-  const tableResult = await pool.query(`SELECT state, max_players FROM game_table WHERE id = $1`, [tableId]);
+  const tableResult = await pool.query(`SELECT state, max_players, party_token FROM game_table WHERE id = $1`, [tableId]);
   if (tableResult.rowCount === 0) {
     res.status(404).json({ error: 'table not found' });
     return;
@@ -589,7 +589,7 @@ tablesRouter.post('/tables/:tableId/ready', requireAuth, async (req: Authenticat
   const activeCount = seatsResult.rowCount ?? 0;
   const allReady = seatsResult.rows.every((row) => row.ready);
 
-  if (ready && allReady && activeCount === table.max_players) {
+  if (!table.party_token && ready && allReady && activeCount === table.max_players) {
     const outcome = await startTableGame(tableId);
     if (outcome.ok) {
       await touchTableActivity(tableId);
@@ -623,7 +623,7 @@ tablesRouter.post('/tables/:tableId/new-game', requireAuth, async (req: Authenti
     await client.query('BEGIN');
 
     const tableResult = await client.query(
-      `SELECT id, owner_user_id, state FROM game_table WHERE id = $1 FOR UPDATE`,
+      `SELECT id, owner_user_id, state, party_token FROM game_table WHERE id = $1 FOR UPDATE`,
       [tableId],
     );
     if (tableResult.rowCount === 0) {
@@ -638,7 +638,7 @@ tablesRouter.post('/tables/:tableId/new-game', requireAuth, async (req: Authenti
       res.status(403).json({ error: 'only the table admin can start a new game' });
       return;
     }
-    if (table.state !== 'finished') {
+    if (table.state !== 'finished' || table.party_token) {
       await client.query('ROLLBACK');
       res.status(409).json({ error: 'the current game has not finished yet' });
       return;

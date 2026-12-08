@@ -59,6 +59,7 @@ export interface RoundGuessResult {
 interface StartRoundAuth {
   requesterId: string;
   requesterRole?: string;
+  partyHost?: boolean;
 }
 
 async function runStartRound(gameId: string, sitOutUserIds: string[], auth?: StartRoundAuth) {
@@ -84,11 +85,11 @@ async function runStartRound(gameId: string, sitOutUserIds: string[], auth?: Sta
     // condition itself is already satisfied for everyone (or the 30s window
     // elapsed), so there is no single "requester" to authorize.
     if (auth) {
-      const tableResult = await client.query(`SELECT owner_user_id FROM game_table WHERE id = $1`, [
+      const tableResult = await client.query(`SELECT owner_user_id, party_token FROM game_table WHERE id = $1`, [
         game.table_id,
       ]);
       const table = tableResult.rows[0];
-      if (table.owner_user_id !== auth.requesterId && auth.requesterRole !== 'admin') {
+      if ((table.party_token && !auth.partyHost) || (table.owner_user_id !== auth.requesterId && auth.requesterRole !== 'admin')) {
         throw new RoundEngineError('FORBIDDEN', 'only the table admin can start a round');
       }
     }
@@ -190,6 +191,10 @@ export async function startRound(gameId: string, requesterId: string, requesterR
 
 // System-triggered start once the per-round readiness condition is met
 // (everyone ready, or the 30s window elapsed) - see roundReady.ts.
+export async function startPartyRound(gameId: string, ownerUserId: string) {
+  return runStartRound(gameId, [], { requesterId: ownerUserId, partyHost: true });
+}
+
 export async function startRoundAuto(gameId: string, sitOutUserIds: string[]) {
   return runStartRound(gameId, sitOutUserIds);
 }
