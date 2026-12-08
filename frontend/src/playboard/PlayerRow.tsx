@@ -13,7 +13,7 @@ const DOUBLE_CLICK_MS = 280;
 interface PlayerRowProps {
   player: PlayerState;
   isLeader: boolean;
-  rank: number;
+  rank: number | undefined;
   canReady: boolean;
   onToggleReady: () => void;
   onToggleAutoReady?: () => void;
@@ -182,11 +182,13 @@ export function PlayerRow({
             {p.autoReady ? '🔒' : p.ready ? '✓' : ''}
           </div>
           <div className="pb-tooltip">
-            Songster-Punkte: <b>{p.songsterPoints}</b>
-            <br />
-            Karma-Punkte: <b>{p.karma}</b>
-            <br />
-            Rang: <b>#{rank}</b>
+            {rank === undefined ? 'Gast · nur diese Party' : <>
+              Songster-Punkte: <b>{p.songsterPoints}</b>
+              <br />
+              Karma-Punkte: <b>{p.karma}</b>
+              <br />
+              Rang: <b>#{rank}</b>
+            </>}
             {p.autoReady && (
               <>
                 <br />

@@ -1,6 +1,6 @@
 import { Response, Router } from 'express';
 import { pool } from '../db/pool';
-import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
+import { AuthenticatedRequest, requireAuth, requirePlayer } from '../middleware/auth';
 import { RoundEngineError } from '../services/errors';
 import { claimToken, startRound, submitBonusGuess, submitGuess, submitTokenGuess } from '../services/roundEngine';
 import { setAutoReady, setRoundReady } from '../services/roundReady';
@@ -41,7 +41,7 @@ function handleEngineError(err: unknown, res: Response): boolean {
 // H-01: requires an active seat (player or spectator) at this game's table
 // - "logged in" alone used to be enough, so any account could read another
 // table's full game/player detail just by knowing/guessing a gameId.
-roundsRouter.get('/games/:gameId', requireAuth, async (req: AuthenticatedRequest, res) => {
+roundsRouter.get('/games/:gameId', requirePlayer, async (req: AuthenticatedRequest, res) => {
   const { gameId } = req.params as Record<string, string>;
 
   const access = await authorizeGameViewer(gameId, req.userId as string);
@@ -91,7 +91,7 @@ roundsRouter.get('/games/:gameId', requireAuth, async (req: AuthenticatedRequest
 // + current round incl. reveal-if-resolved) - what GET /games/:gameId and
 // GET .../rounds/:roundId each give separately, merged into the one shape
 // the socket broadcaster (broadcastGame) also emits on every state change.
-roundsRouter.get('/games/:gameId/state', requireAuth, async (req: AuthenticatedRequest, res) => {
+roundsRouter.get('/games/:gameId/state', requirePlayer, async (req: AuthenticatedRequest, res) => {
   const access = await authorizeGameViewer((req.params.gameId as string), req.userId as string);
   if (!access) {
     res.status(404).json({ error: 'game not found' });
@@ -195,7 +195,7 @@ roundsRouter.post('/games/:gameId/rounds', requireAuth, async (req: Authenticate
 // must actually belong to the gameId in the path - previously a roundId
 // from a different game slipped through unbound, and any logged-in user
 // could read any round's detail regardless of membership.
-roundsRouter.get('/games/:gameId/rounds/:roundId', requireAuth, async (req: AuthenticatedRequest, res) => {
+roundsRouter.get('/games/:gameId/rounds/:roundId', requirePlayer, async (req: AuthenticatedRequest, res) => {
   const { gameId, roundId } = req.params as Record<string, string>;
 
   const access = await authorizeGameViewer(gameId, req.userId as string);
@@ -268,7 +268,7 @@ roundsRouter.get('/games/:gameId/rounds/:roundId', requireAuth, async (req: Auth
 
 roundsRouter.post(
   '/games/:gameId/rounds/:roundId/guess',
-  requireAuth,
+  requirePlayer,
   async (req: AuthenticatedRequest, res) => {
     const { type, value, confirmed = false } = req.body ?? {};
 
@@ -302,7 +302,7 @@ roundsRouter.post(
 
 roundsRouter.post(
   '/games/:gameId/rounds/:roundId/token-claim',
-  requireAuth,
+  requirePlayer,
   async (req: AuthenticatedRequest, res) => {
     try {
       const result = await claimToken((req.params.gameId as string), (req.params.roundId as string), req.userId as string);
@@ -316,7 +316,7 @@ roundsRouter.post(
 
 roundsRouter.post(
   '/games/:gameId/rounds/:roundId/token-submit',
-  requireAuth,
+  requirePlayer,
   async (req: AuthenticatedRequest, res) => {
     const { year } = req.body ?? {};
 

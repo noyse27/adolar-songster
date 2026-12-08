@@ -113,7 +113,8 @@ export interface TableDetail {
   minGamesPlayed: number | null;
   lastActivityAt: string;
   isSolo: boolean;
-  seats: { userId: string; username: string; seatType: string; ready: boolean }[];
+  isParty: boolean;
+  seats: { userId: string; username: string; seatType: string; ready: boolean; isGuest: boolean }[];
   latestGameId: string | null;
 }
 
@@ -122,7 +123,7 @@ export async function loadTableDetail(tableId: string): Promise<TableDetail | nu
     `SELECT
         t.id, t.name, t.visibility, t.join_code, t.allow_spectators,
         t.max_players, t.max_spectators, t.state, t.owner_user_id, t.owner_left_at,
-        t.min_karma_points, t.min_score_points, t.min_games_played, t.last_activity_at, t.is_solo,
+        t.min_karma_points, t.min_score_points, t.min_games_played, t.last_activity_at, t.is_solo, t.party_token IS NOT NULL AS is_party,
         COUNT(*) FILTER (WHERE s.seat_type = 'player' AND s.left_at IS NULL) AS active_players,
         COUNT(*) FILTER (WHERE s.seat_type = 'spectator' AND s.left_at IS NULL) AS active_spectators
      FROM game_table t
@@ -135,7 +136,7 @@ export async function loadTableDetail(tableId: string): Promise<TableDetail | nu
   if (!table) return null;
 
   const seatsResult = await pool.query(
-    `SELECT s.user_id, u.username, s.seat_type, s.ready
+    `SELECT s.user_id, u.username, s.seat_type, s.ready, u.guest_table_id IS NOT NULL AS is_guest
      FROM table_seat s
      JOIN app_user u ON u.id = s.user_id
      WHERE s.table_id = $1 AND s.left_at IS NULL
@@ -166,11 +167,13 @@ export async function loadTableDetail(tableId: string): Promise<TableDetail | nu
     minGamesPlayed: table.min_games_played,
     lastActivityAt: table.last_activity_at,
     isSolo: table.is_solo,
+    isParty: table.is_party,
     seats: seatsResult.rows.map((row) => ({
       userId: row.user_id,
       username: row.username,
       seatType: row.seat_type,
       ready: row.ready,
+      isGuest: row.is_guest,
     })),
     latestGameId: latestGameResult.rows[0]?.id ?? null,
   };

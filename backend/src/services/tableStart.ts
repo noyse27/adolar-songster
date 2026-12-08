@@ -1,7 +1,7 @@
 import { pool } from '../db/pool';
 import { computeYearRange, generateStartBlocks } from './timeline';
 import { isAdolarConfigured } from './adolarClient';
-import { isPlaylistCataloged } from './adolarPlaylistCatalog';
+import { isPlaylistCataloged, listCatalogedPlaylists } from './adolarPlaylistCatalog';
 import { loadAdolarBatch } from './adolarBatch';
 import { RoundEngineError } from './errors';
 
@@ -28,7 +28,7 @@ export async function startTableGame(tableId: string): Promise<TableStartOutcome
     await client.query('BEGIN');
 
     const tableResult = await client.query(
-      `SELECT id, name, state, source_playlist_id, is_solo FROM game_table WHERE id = $1 FOR UPDATE`,
+      `SELECT id, name, state, source_playlist_id, is_solo, party_token FROM game_table WHERE id = $1 FOR UPDATE`,
       [tableId],
     );
     if (tableResult.rowCount === 0) {
@@ -57,7 +57,7 @@ export async function startTableGame(tableId: string): Promise<TableStartOutcome
         message: `at least ${minActivePlayers} active player(s) are required to start`,
       };
     }
-    if (seatsResult.rows.some((row) => !row.ready)) {
+    if (!table.party_token && seatsResult.rows.some((row) => !row.ready)) {
       await client.query('ROLLBACK');
       return {
         ok: false,
@@ -78,7 +78,9 @@ export async function startTableGame(tableId: string): Promise<TableStartOutcome
     // sync has run and dropped it from the catalog, not the instant it
     // disappears upstream.
     let adolarBatchSongRefIds: string[] | null = null;
-    if (table.source_playlist_id !== null) {
+    const partyPlaylist = table.party_token && await isAdolarConfigured() ? (await listCatalogedPlaylists())[0] : null;
+    const sourcePlaylistId = table.source_playlist_id ?? partyPlaylist?.id ?? null;
+    if (sourcePlaylistId !== null) {
       if (!(await isAdolarConfigured())) {
         await client.query('ROLLBACK');
         return {
@@ -88,7 +90,7 @@ export async function startTableGame(tableId: string): Promise<TableStartOutcome
           message: 'Adolar is not configured',
         };
       }
-      const available = await isPlaylistCataloged(table.source_playlist_id);
+      const available = await isPlaylistCataloged(sourcePlaylistId);
       if (!available) {
         await client.query('ROLLBACK');
         return {
@@ -99,7 +101,7 @@ export async function startTableGame(tableId: string): Promise<TableStartOutcome
         };
       }
       try {
-        adolarBatchSongRefIds = await loadAdolarBatch(client, table.source_playlist_id);
+        adolarBatchSongRefIds = await loadAdolarBatch(client, sourcePlaylistId);
       } catch (err) {
         await client.query('ROLLBACK');
         if (err instanceof RoundEngineError) {
